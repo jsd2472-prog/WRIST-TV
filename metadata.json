@@ -1,0 +1,8 @@
+{
+  "name": "Remix WristTV",
+  "description": "Low-latency live TV player for smartwatches with intuitive gesture controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
