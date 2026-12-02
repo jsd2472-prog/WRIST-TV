@@ -59,6 +59,7 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.OledBlack
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.wear.WearLayoutPolicy
 
 @Composable
 fun WatchVoiceOverlay(
@@ -71,8 +72,12 @@ fun WatchVoiceOverlay(
 ) {
     BackHandler(onBack = onClose)
 
-    val sidePad = if (isRoundViewport) viewportSize * 0.14f else 16.dp
-    val topPad = if (isRoundViewport) viewportSize * 0.085f else 14.dp
+    val metrics = WearLayoutPolicy.computeMetrics(
+        viewportMinDp = viewportSize.value,
+        isRoundViewport = isRoundViewport
+    )
+    val sidePad = metrics.safeHorizontalPadDp.dp
+    val topPad = metrics.safeVerticalPadDp.dp
 
     val infiniteTransition = rememberInfiniteTransition(label = "voice_pulse")
     val idlePulse by infiniteTransition.animateFloat(
@@ -138,7 +143,7 @@ fun WatchVoiceOverlay(
 
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(84.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWatch) 68.dp else 84.dp)
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val outerRadius = (size.minDimension / 2f) * (pulseMultiplier.coerceAtMost(1.22f))
@@ -156,7 +161,7 @@ fun WatchVoiceOverlay(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(if (metrics.isCompactWatch) 42.dp else 50.dp)
                                 .clip(CircleShape)
                                 .background(ringColor)
                         ) {
@@ -164,7 +169,7 @@ fun WatchVoiceOverlay(
                                 imageVector = Icons.Rounded.Mic,
                                 contentDescription = stringResource(R.string.cd_voice_search),
                                 tint = OledBlack,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(if (metrics.isCompactWatch) 22.dp else 26.dp)
                             )
                         }
                     }

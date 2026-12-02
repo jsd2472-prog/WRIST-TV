@@ -185,7 +185,10 @@ internal object VoiceChannelMatcher {
                 tokenScore = max(tokenScore, 0.95)
             } else if (qt in nameTokens) {
                 tokenScore = max(tokenScore, 0.85)
-            } else if (qt == categoryNorm && channel.category != ChannelCategory.ALL) {
+            } else if (qt == categoryNorm &&
+                channel.category != ChannelCategory.ALL &&
+                channel.category != ChannelCategory.FAVORITES
+            ) {
                 tokenScore = max(tokenScore, 0.68)
             } else {
                 for (nt in nameTokens) {

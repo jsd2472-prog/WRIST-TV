@@ -36,4 +36,17 @@
     <string name="label_voice_listening">LISTENING</string>
     <string name="label_voice_hint">Try \"NASA\", \"Channel 2\", or \"Next\"</string>
     <string name="label_voice_permission">Mic permission needed for voice commands</string>
+    <string name="label_ambient_standby">AMBIENT STANDBY</string>
+    <string name="label_ambient_tap_wake">Tap to resume stream</string>
+    <string name="hint_rotary_crown">Rotate Crown / Bezel • Scroll or Zap</string>
+    <string name="label_stay_awake">STAY AWAKE</string>
+    <string name="cd_stay_awake">Keep screen awake while playing</string>
+    <string name="label_add_stream_url">Add Stream URL</string>
+    <string name="label_save_and_watch">Save &amp; Watch</string>
+    <string name="label_save_only">Save</string>
+    <string name="label_no_custom_streams">No saved custom streams yet</string>
+    <string name="label_favorites">Favorites</string>
+    <string name="label_no_favorites">No favorite channels yet. Tap ★ on any channel to bookmark it.</string>
+    <string name="label_browse_channels">Browse All</string>
+    <string name="cd_bookmark_active">Bookmark or unbookmark active channel</string>
 </resources>

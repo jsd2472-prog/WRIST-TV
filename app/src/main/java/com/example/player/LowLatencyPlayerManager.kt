@@ -1,10 +1,19 @@
 package com.example.player
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadata as PlatformMediaMetadata
+import android.media.session.MediaSession as PlatformMediaSession
+import android.media.session.PlaybackState as PlatformPlaybackState
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -18,6 +27,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.example.MainActivity
 import com.example.model.LatencyMode
 import com.example.model.LiveChannel
 import com.example.model.PlaybackPhase
@@ -40,7 +50,9 @@ import java.util.concurrent.TimeUnit
 class LowLatencyPlayerManager(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val networkMonitor: NetworkConnectivityMonitor = AndroidNetworkMonitor(context)
+    private val networkMonitor: NetworkConnectivityMonitor = AndroidNetworkMonitor(context),
+    private val onSkipToNextChannel: () -> Unit = {},
+    private val onSkipToPreviousChannel: () -> Unit = {}
 ) {
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -63,6 +75,8 @@ class LowLatencyPlayerManager(
     private var currentLatencyMode: LatencyMode = LatencyMode.ULTRA_LOW
     private var activeChannel: LiveChannel? = null
     private var trackSelector: DefaultTrackSelector? = null
+    private var mediaSession: PlatformMediaSession? = null
+    private var sessionCounter: Int = 0
     private var telemetryPollJob: Job? = null
     private var networkObserveJob: Job? = null
     private var isMutedState: Boolean = false
@@ -128,6 +142,7 @@ class LowLatencyPlayerManager(
                     errorMessage = friendlyMessage
                 )
             }
+            updatePlatformPlaybackState(PlaybackPhase.ERROR, player, friendlyMessage)
         }
     }
 
@@ -194,6 +209,11 @@ class LowLatencyPlayerManager(
 
     private fun rebuildPlayer(mode: LatencyMode) {
         telemetryPollJob?.cancel()
+        mediaSession?.let { session ->
+            session.isActive = false
+            session.release()
+        }
+        mediaSession = null
         _playerState.value?.let { oldPlayer ->
             oldPlayer.removeListener(playerListener)
             oldPlayer.release()
@@ -229,11 +249,17 @@ class LowLatencyPlayerManager(
             .setLiveMinSpeed(mode.minSpeed)
             .setLiveMaxSpeed(mode.maxSpeed)
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+
         val exoPlayer = ExoPlayer.Builder(context)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
             .setLivePlaybackSpeedControl(livePlaybackSpeedControl)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
@@ -241,6 +267,58 @@ class LowLatencyPlayerManager(
                 addListener(playerListener)
             }
 
+        mediaSession = runCatching {
+            val sessionIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                sessionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            PlatformMediaSession(context, "wristtv_session_${++sessionCounter}").apply {
+                setSessionActivity(pendingIntent)
+                setCallback(
+                    object : PlatformMediaSession.Callback() {
+                        override fun onPlay() {
+                            if (_telemetry.value.phase == PlaybackPhase.ERROR) {
+                                retry()
+                            } else {
+                                resume()
+                            }
+                        }
+
+                        override fun onPause() {
+                            pause()
+                        }
+
+                        override fun onStop() {
+                            pause()
+                        }
+
+                        override fun onSeekTo(pos: Long) {
+                            val current = _playerState.value ?: return
+                            if (current.isCurrentMediaItemSeekable) {
+                                current.seekTo(pos.coerceAtLeast(0L))
+                            }
+                        }
+
+                        override fun onSkipToNext() {
+                            onSkipToNextChannel()
+                        }
+
+                        override fun onSkipToPrevious() {
+                            onSkipToPreviousChannel()
+                        }
+                    },
+                    Handler(Looper.getMainLooper())
+                )
+                isActive = true
+            }
+        }.getOrNull()
+
+        activeChannel?.let(::updatePlatformMediaMetadata)
         _playerState.value = exoPlayer
         startTelemetryPolling()
     }
@@ -251,6 +329,8 @@ class LowLatencyPlayerManager(
             rebuildPlayer(currentLatencyMode)
             _playerState.value!!
         }
+
+        updatePlatformMediaMetadata(channel)
 
         if (!networkMonitor.refresh()) {
             enterOfflineState()
@@ -266,6 +346,7 @@ class LowLatencyPlayerManager(
                 isLowPowerActive = isLowPowerMode
             )
         }
+        updatePlatformPlaybackState(PlaybackPhase.CONNECTING, player, null)
 
         val liveConfig = MediaItem.LiveConfiguration.Builder()
             .setTargetOffsetMs(currentLatencyMode.targetOffsetMs)
@@ -275,8 +356,16 @@ class LowLatencyPlayerManager(
             .setMaxPlaybackSpeed(currentLatencyMode.maxSpeed)
             .build()
 
+        val metadata = MediaMetadata.Builder()
+            .setTitle(channel.name)
+            .setArtist("${channel.callSign} • ${channel.programTitle}")
+            .setDisplayTitle("CH ${channel.number.toString().padStart(2, '0')} ${channel.callSign}")
+            .build()
+
         val mediaItemBuilder = MediaItem.Builder()
+            .setMediaId(channel.id)
             .setUri(Uri.parse(channel.streamUrl))
+            .setMediaMetadata(metadata)
             .setLiveConfiguration(liveConfig)
 
         if (channel.streamUrl.contains(".m3u8", ignoreCase = true)) {
@@ -431,6 +520,7 @@ class LowLatencyPlayerManager(
                 errorMessage = null
             )
         }
+        updatePlatformPlaybackState(PlaybackPhase.OFFLINE, _playerState.value, "Offline")
     }
 
     private fun startTelemetryPolling() {
@@ -484,12 +574,80 @@ class LowLatencyPlayerManager(
                 errorMessage = null
             )
         }
+        updatePlatformPlaybackState(phase, player, null)
+    }
+
+    private fun updatePlatformMediaMetadata(channel: LiveChannel) {
+        val session = mediaSession ?: return
+        val metadata = PlatformMediaMetadata.Builder()
+            .putString(PlatformMediaMetadata.METADATA_KEY_TITLE, channel.name)
+            .putString(
+                PlatformMediaMetadata.METADATA_KEY_ARTIST,
+                "${channel.callSign} • ${channel.programTitle}"
+            )
+            .putString(
+                PlatformMediaMetadata.METADATA_KEY_DISPLAY_TITLE,
+                "CH ${channel.number.toString().padStart(2, '0')} ${channel.callSign}"
+            )
+            .putString(
+                PlatformMediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
+                channel.programTitle
+            )
+            .putLong(PlatformMediaMetadata.METADATA_KEY_DURATION, -1L)
+            .build()
+        session.setMetadata(metadata)
+    }
+
+    private fun updatePlatformPlaybackState(
+        phase: PlaybackPhase,
+        player: ExoPlayer?,
+        errorMessage: String?
+    ) {
+        val session = mediaSession ?: return
+        val stateCode = when (phase) {
+            PlaybackPhase.CONNECTING -> PlatformPlaybackState.STATE_CONNECTING
+            PlaybackPhase.BUFFERING -> PlatformPlaybackState.STATE_BUFFERING
+            PlaybackPhase.LIVE -> PlatformPlaybackState.STATE_PLAYING
+            PlaybackPhase.PAUSED -> PlatformPlaybackState.STATE_PAUSED
+            PlaybackPhase.OFFLINE, PlaybackPhase.ERROR -> PlatformPlaybackState.STATE_ERROR
+        }
+        var actions = PlatformPlaybackState.ACTION_PLAY or
+            PlatformPlaybackState.ACTION_PAUSE or
+            PlatformPlaybackState.ACTION_PLAY_PAUSE or
+            PlatformPlaybackState.ACTION_STOP or
+            PlatformPlaybackState.ACTION_SKIP_TO_NEXT or
+            PlatformPlaybackState.ACTION_SKIP_TO_PREVIOUS
+        if (player?.isCurrentMediaItemSeekable == true) {
+            actions = actions or PlatformPlaybackState.ACTION_SEEK_TO
+        }
+        val position = player?.currentPosition
+            ?.takeIf { it >= 0L }
+            ?: PlatformPlaybackState.PLAYBACK_POSITION_UNKNOWN
+        val speed = if (phase == PlaybackPhase.LIVE) {
+            player?.playbackParameters?.speed ?: 1f
+        } else {
+            0f
+        }
+        val stateBuilder = PlatformPlaybackState.Builder()
+            .setActions(actions)
+            .setState(stateCode, position, speed)
+        if (!errorMessage.isNullOrBlank() &&
+            (phase == PlaybackPhase.ERROR || phase == PlaybackPhase.OFFLINE)
+        ) {
+            stateBuilder.setErrorMessage(errorMessage)
+        }
+        session.setPlaybackState(stateBuilder.build())
     }
 
     fun release() {
         networkObserveJob?.cancel()
         telemetryPollJob?.cancel()
         networkMonitor.release()
+        mediaSession?.let { session ->
+            session.isActive = false
+            session.release()
+        }
+        mediaSession = null
         _playerState.value?.let { player ->
             player.removeListener(playerListener)
             player.release()

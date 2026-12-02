@@ -36,7 +36,10 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -78,6 +81,7 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.OledBlack
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.wear.WearLayoutPolicy
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -94,6 +98,8 @@ fun RadialHudOverlay(
     viewportSize: Dp,
     batteryPercent: Int = 100,
     isLowPowerActive: Boolean = false,
+    burnInProtectionRequired: Boolean = false,
+    isActiveFavorite: Boolean = false,
     gestureFeedback: GestureFeedback?,
     swipePreviewChannel: LiveChannel?,
     swipePreviewDirection: Int,
@@ -103,13 +109,19 @@ fun RadialHudOverlay(
     onJumpToLive: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleScale: () -> Unit,
+    onToggleActiveFavorite: () -> Unit = {},
     onOpenChannels: () -> Unit,
     onOpenSettings: () -> Unit,
     onVoiceSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val safeHorizontalPad = if (isRoundViewport) viewportSize * 0.14f else 14.dp
-    val safeVerticalPad = if (isRoundViewport) viewportSize * 0.085f else 12.dp
+    val metrics = WearLayoutPolicy.computeMetrics(
+        viewportMinDp = viewportSize.value,
+        isRoundViewport = isRoundViewport,
+        burnInProtectionRequired = burnInProtectionRequired
+    )
+    val safeHorizontalPad = metrics.safeHorizontalPadDp.dp
+    val safeVerticalPad = metrics.safeVerticalPadDp.dp
 
     var currentTimeLabel by remember { mutableStateOf(formatWatchClock()) }
     LaunchedEffect(Unit) {
@@ -206,12 +218,12 @@ fun RadialHudOverlay(
                 if (telemetry.phase != PlaybackPhase.OFFLINE && telemetry.phase != PlaybackPhase.ERROR) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(metrics.transportSpacingDp.dp)
                     ) {
                         WatchCircleIconButton(
                             icon = Icons.Rounded.SkipPrevious,
                             contentDescription = stringResource(R.string.cd_prev_channel),
-                            size = 38.dp,
+                            size = metrics.transportButtonSizeDp.dp,
                             containerColor = ObsidianSurface.copy(alpha = 0.85f),
                             tint = TextPrimary,
                             testTag = "hud_prev_channel_button",
@@ -221,7 +233,7 @@ fun RadialHudOverlay(
                         WatchCircleIconButton(
                             icon = if (telemetry.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(R.string.cd_play_pause),
-                            size = 52.dp,
+                            size = metrics.centerPlaySizeDp.dp,
                             containerColor = Color(activeChannel.accentHex),
                             tint = OledBlack,
                             testTag = "hud_play_pause_button",
@@ -231,7 +243,7 @@ fun RadialHudOverlay(
                         WatchCircleIconButton(
                             icon = Icons.Rounded.SkipNext,
                             contentDescription = stringResource(R.string.cd_next_channel),
-                            size = 38.dp,
+                            size = metrics.transportButtonSizeDp.dp,
                             containerColor = ObsidianSurface.copy(alpha = 0.85f),
                             tint = TextPrimary,
                             testTag = "hud_next_channel_button",
@@ -245,7 +257,7 @@ fun RadialHudOverlay(
                 // BOTTOM WATCH ACTION BAR
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = activeChannel.name,
@@ -255,50 +267,121 @@ fun RadialHudOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        WatchMiniActionPill(
-                            icon = Icons.Rounded.List,
-                            label = "CH",
-                            contentDescription = stringResource(R.string.cd_channels),
-                            testTag = "hud_channels_button",
-                            onClick = onOpenChannels
-                        )
-                        WatchMiniActionPill(
-                            icon = if (telemetry.isMuted) {
-                                Icons.AutoMirrored.Rounded.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Rounded.VolumeUp
-                            },
-                            label = null,
-                            contentDescription = stringResource(R.string.cd_mute),
-                            activeHighlight = telemetry.isMuted,
-                            testTag = "hud_mute_button",
-                            onClick = onToggleMute
-                        )
-                        WatchMiniActionPill(
-                            icon = Icons.Rounded.AspectRatio,
-                            label = scaleMode.label,
-                            contentDescription = stringResource(R.string.cd_aspect),
-                            testTag = "hud_aspect_button",
-                            onClick = onToggleScale
-                        )
-                        WatchMiniActionPill(
-                            icon = Icons.Rounded.Mic,
-                            label = null,
-                            contentDescription = stringResource(R.string.cd_voice_search),
-                            testTag = "hud_voice_button",
-                            onClick = onVoiceSearch
-                        )
-                        WatchMiniActionPill(
-                            icon = Icons.Rounded.Tune,
-                            label = null,
-                            contentDescription = stringResource(R.string.cd_settings),
-                            testTag = "hud_settings_button",
-                            onClick = onOpenSettings
-                        )
+                    if (metrics.useTwoRowActions) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.List,
+                                label = "CH",
+                                contentDescription = stringResource(R.string.cd_channels),
+                                testTag = "hud_channels_button",
+                                onClick = onOpenChannels
+                            )
+                            WatchMiniActionPill(
+                                icon = if (telemetry.isMuted) {
+                                    Icons.AutoMirrored.Rounded.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_mute),
+                                activeHighlight = telemetry.isMuted,
+                                testTag = "hud_mute_button",
+                                onClick = onToggleMute
+                            )
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.AspectRatio,
+                                label = scaleMode.label,
+                                contentDescription = stringResource(R.string.cd_aspect),
+                                testTag = "hud_aspect_button",
+                                onClick = onToggleScale
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WatchMiniActionPill(
+                                icon = if (isActiveFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_bookmark_active),
+                                activeHighlight = isActiveFavorite,
+                                activeColor = AmberSignal,
+                                testTag = "hud_favorite_button",
+                                onClick = onToggleActiveFavorite
+                            )
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.Mic,
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_voice_search),
+                                testTag = "hud_voice_button",
+                                onClick = onVoiceSearch
+                            )
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.Tune,
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_settings),
+                                testTag = "hud_settings_button",
+                                onClick = onOpenSettings
+                            )
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.List,
+                                label = "CH",
+                                contentDescription = stringResource(R.string.cd_channels),
+                                testTag = "hud_channels_button",
+                                onClick = onOpenChannels
+                            )
+                            WatchMiniActionPill(
+                                icon = if (telemetry.isMuted) {
+                                    Icons.AutoMirrored.Rounded.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_mute),
+                                activeHighlight = telemetry.isMuted,
+                                testTag = "hud_mute_button",
+                                onClick = onToggleMute
+                            )
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.AspectRatio,
+                                label = scaleMode.label,
+                                contentDescription = stringResource(R.string.cd_aspect),
+                                testTag = "hud_aspect_button",
+                                onClick = onToggleScale
+                            )
+                            WatchMiniActionPill(
+                                icon = if (isActiveFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_bookmark_active),
+                                activeHighlight = isActiveFavorite,
+                                activeColor = AmberSignal,
+                                testTag = "hud_favorite_button",
+                                onClick = onToggleActiveFavorite
+                            )
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.Mic,
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_voice_search),
+                                testTag = "hud_voice_button",
+                                onClick = onVoiceSearch
+                            )
+                            WatchMiniActionPill(
+                                icon = Icons.Rounded.Tune,
+                                label = null,
+                                contentDescription = stringResource(R.string.cd_settings),
+                                testTag = "hud_settings_button",
+                                onClick = onOpenSettings
+                            )
+                        }
                     }
                 }
             }
@@ -557,11 +640,43 @@ private fun RadialGestureFeedbackLayer(
                     accent = if (feedback.enabled) AmberSignal else EmeraldLive
                 )
             }
+            is GestureFeedback.KeepScreenOnChanged -> {
+                GestureCenterBadge(
+                    icon = Icons.Rounded.BrightnessHigh,
+                    primaryText = if (feedback.enabled) "AWAKE ON" else "AWAKE OFF",
+                    accent = if (feedback.enabled) ElectricCyan else AmberSignal
+                )
+            }
+            is GestureFeedback.StreamSaved -> {
+                GestureCenterBadge(
+                    icon = Icons.Rounded.Bolt,
+                    primaryText = "SAVED ${feedback.callSign}",
+                    accent = Color(feedback.accentHex)
+                )
+            }
+            is GestureFeedback.FavoriteChanged -> {
+                GestureCenterBadge(
+                    icon = if (feedback.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    primaryText = if (feedback.isFavorite) {
+                        "FAVORITED ${feedback.callSign}"
+                    } else {
+                        "REMOVED ${feedback.callSign}"
+                    },
+                    accent = if (feedback.isFavorite) AmberSignal else TextSecondary
+                )
+            }
             is GestureFeedback.VoiceCommand -> {
                 GestureCenterBadge(
                     icon = Icons.Rounded.Mic,
                     primaryText = feedback.label,
                     accent = feedback.accentHex?.let { Color(it) } ?: ElectricCyan
+                )
+            }
+            is GestureFeedback.CrownModeChanged -> {
+                GestureCenterBadge(
+                    icon = Icons.Rounded.Watch,
+                    primaryText = "CROWN: ${feedback.modeLabel}",
+                    accent = ElectricCyan
                 )
             }
             GestureFeedback.SnappedToLive -> {
@@ -697,16 +812,17 @@ private fun WatchMiniActionPill(
     label: String?,
     contentDescription: String,
     activeHighlight: Boolean = false,
+    activeColor: Color = BroadcastCrimson,
     testTag: String,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        color = if (activeHighlight) BroadcastCrimson.copy(alpha = 0.25f) else CharcoalElevated.copy(alpha = 0.88f),
+        color = if (activeHighlight) activeColor.copy(alpha = 0.25f) else CharcoalElevated.copy(alpha = 0.88f),
         shape = CircleShape,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (activeHighlight) BroadcastCrimson else Color.White.copy(alpha = 0.14f)
+            if (activeHighlight) activeColor else Color.White.copy(alpha = 0.14f)
         ),
         modifier = Modifier
             .height(34.dp)
@@ -719,7 +835,7 @@ private fun WatchMiniActionPill(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (activeHighlight) BroadcastCrimson else TextPrimary,
+                tint = if (activeHighlight) activeColor else TextPrimary,
                 modifier = Modifier.size(15.dp)
             )
             if (label != null) {

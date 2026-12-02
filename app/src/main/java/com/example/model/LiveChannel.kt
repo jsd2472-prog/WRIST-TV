@@ -2,10 +2,27 @@ package com.example.model
 
 enum class ChannelCategory(val label: String) {
     ALL("All"),
+    FAVORITES("Favorites"),
     NEWS("News"),
     WORLD("World"),
     SCIENCE("Science"),
     CUSTOM("Custom")
+}
+
+object ChannelFilter {
+    fun filterChannels(
+        channels: List<LiveChannel>,
+        selectedCategory: ChannelCategory,
+        favoriteChannelIds: Set<String>
+    ): List<LiveChannel> {
+        return when (selectedCategory) {
+            ChannelCategory.ALL -> channels.sortedByDescending { it.id in favoriteChannelIds }
+            ChannelCategory.FAVORITES -> channels.filter { it.id in favoriteChannelIds }
+            else -> channels
+                .filter { it.category == selectedCategory }
+                .sortedByDescending { it.id in favoriteChannelIds }
+        }
+    }
 }
 
 data class LiveChannel(
@@ -79,11 +96,6 @@ enum class VideoScaleMode(val label: String) {
     FIT("Fit")
 }
 
-enum class WatchShape(val label: String) {
-    ROUND("Round"),
-    SQUIRCLE("Square")
-}
-
 enum class LowPowerPreference(val label: String, val shortLabel: String) {
     AUTO("Auto (<20%)", "AUTO"),
     ON("Always On", "ON"),
@@ -128,6 +140,14 @@ sealed interface GestureFeedback {
     data class ScaleChanged(val scaleMode: VideoScaleMode) : GestureFeedback
     data class PlayPause(val isPlaying: Boolean) : GestureFeedback
     data class LowPowerChanged(val enabled: Boolean, val batteryPercent: Int) : GestureFeedback
+    data class KeepScreenOnChanged(val enabled: Boolean) : GestureFeedback
+    data class CrownModeChanged(val modeLabel: String) : GestureFeedback
+    data class StreamSaved(val callSign: String, val accentHex: Long) : GestureFeedback
+    data class FavoriteChanged(
+        val callSign: String,
+        val isFavorite: Boolean,
+        val accentHex: Long
+    ) : GestureFeedback
     data class VoiceCommand(val label: String, val accentHex: Long? = null) : GestureFeedback
     data object SnappedToLive : GestureFeedback
 }

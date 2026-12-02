@@ -3,7 +3,6 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.WindowManager
@@ -18,8 +17,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,23 +31,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.model.PlaybackPhase
+import androidx.wear.ambient.AmbientLifecycleObserver
 import com.example.model.VoiceSearchState
 import com.example.ui.WatchViewModel
 import com.example.ui.components.AddCustomChannelDialog
 import com.example.ui.components.RadialHudOverlay
+import com.example.ui.components.WatchAmbientOverlay
 import com.example.ui.components.WatchChannelDrawer
 import com.example.ui.components.WatchPlayerSurface
 import com.example.ui.components.WatchQuickSettingsSheet
-import com.example.ui.components.WatchViewportShell
 import com.example.ui.components.WatchVoiceOverlay
+import com.example.ui.theme.OledBlack
 import com.example.ui.theme.WristTvTheme
+import com.example.wear.WearAmbientPolicy
+import com.example.wear.wearRotaryAction
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,22 +78,52 @@ private fun WristTvRootScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val context = LocalContext.current
+    val hostView = LocalView.current
 
-    val isActualWatchScreen = configuration.isScreenRound ||
-        ((configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_WATCH) ||
-        (configuration.screenWidthDp <= 320 && configuration.screenHeightDp <= 320)
+    val isWatchHardware = context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
+    DisposableEffect(lifecycleOwner, isWatchHardware) {
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.onForeground()
                 Lifecycle.Event.ON_STOP -> viewModel.onBackground()
                 else -> Unit
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
+        val ambientObserver = if (isWatchHardware) {
+            runCatching {
+                AmbientLifecycleObserver(
+                    activity,
+                    object : AmbientLifecycleObserver.AmbientLifecycleCallback {
+                        override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+                            viewModel.onAmbientChanged(
+                                isAmbient = true,
+                                isLowBitAmbient = ambientDetails.deviceHasLowBitAmbient,
+                                burnInProtectionRequired = ambientDetails.burnInProtectionRequired
+                            )
+                        }
+
+                        override fun onUpdateAmbient() {
+                            viewModel.onAmbientTick()
+                        }
+
+                        override fun onExitAmbient() {
+                            viewModel.onAmbientChanged(isAmbient = false)
+                        }
+                    }
+                ).also { observer ->
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            ambientObserver?.let { lifecycleOwner.lifecycle.removeObserver(it) }
         }
     }
 
@@ -95,13 +133,22 @@ private fun WristTvRootScreen(
         activity.window.attributes = lp
     }
 
-    LaunchedEffect(uiState.telemetry.phase) {
-        if (uiState.telemetry.phase == PlaybackPhase.LIVE ||
-            uiState.telemetry.phase == PlaybackPhase.BUFFERING ||
-            uiState.telemetry.phase == PlaybackPhase.CONNECTING
-        ) {
+    val keepScreenAwake = WearAmbientPolicy.shouldKeepScreenOn(
+        phase = uiState.telemetry.phase,
+        isAmbient = uiState.ambientState.isAmbient,
+        isPlaying = uiState.telemetry.isPlaying,
+        keepScreenOnWhilePlaying = uiState.keepScreenOnWhilePlaying
+    )
+
+    DisposableEffect(keepScreenAwake, hostView) {
+        hostView.keepScreenOn = keepScreenAwake
+        if (keepScreenAwake) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            hostView.keepScreenOn = false
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
@@ -159,144 +206,169 @@ private fun WristTvRootScreen(
         }
     }
 
-    WatchViewportShell(
-        isActualWatchScreen = isActualWatchScreen,
-        isFullScreenHandheld = uiState.isFullScreenHandheld,
-        watchShape = uiState.watchShape,
-        crownMode = uiState.crownMode,
-        channelAccentHex = uiState.activeChannel.accentHex,
-        onCrownStep = viewModel::onCrownStep,
-        onToggleCrownMode = viewModel::toggleCrownMode,
-        onSideButtonClick = {
-            if (uiState.isChannelDrawerOpen) {
-                viewModel.closeChannelDrawer()
-            } else {
-                viewModel.openChannelDrawer()
-            }
-        },
-        onToggleShape = viewModel::toggleWatchShape,
-        onToggleFullScreen = viewModel::toggleHandheldFullScreen,
-        onOpenChannels = viewModel::openChannelDrawer,
-        onOpenSettings = viewModel::openSettingsSheet,
-        onVoiceSearch = requestVoiceSearch,
-        modifier = Modifier.fillMaxSize()
-    ) { isRoundViewport, viewportSize ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            WatchPlayerSurface(
-                player = player,
-                activeChannel = uiState.activeChannel,
-                telemetry = uiState.telemetry,
-                scaleMode = uiState.videoScaleMode,
-                brightnessFraction = uiState.effectiveBrightnessFraction,
-                isLowPowerActive = uiState.isLowPowerActive,
-                onSingleTap = viewModel::toggleHudVisibility,
-                onDoubleTapCenter = viewModel::togglePlayPause,
-                onDoubleTapLeft = { viewModel.seekRelative(-10) },
-                onDoubleTapRight = { viewModel.seekRelative(10) },
-                onSwipeNextChannel = viewModel::zapNextChannel,
-                onSwipePrevChannel = viewModel::zapPreviousChannel,
-                onHorizontalSwipePreview = viewModel::updateHorizontalSwipePreview,
-                onSwipeUpFromBottom = viewModel::openChannelDrawer,
-                onSwipeDownFromTop = viewModel::openSettingsSheet,
-                onVerticalVolumeDrag = viewModel::adjustVolumeByDelta,
-                onVerticalBrightnessDrag = viewModel::adjustBrightnessByDelta,
-                onPinchScaleChange = viewModel::setVideoScaleMode,
-                onRetry = viewModel::retryStream,
-                onNextChannel = viewModel::zapNextChannel
-            )
+    val isMainPlayerRotaryActive = !uiState.isChannelDrawerOpen &&
+        !uiState.isSettingsSheetOpen &&
+        !uiState.isAddChannelDialogOpen &&
+        uiState.voiceSearchState is VoiceSearchState.Idle &&
+        !uiState.ambientState.isAmbient
 
-            RadialHudOverlay(
-                activeChannel = uiState.activeChannel,
-                telemetry = uiState.telemetry,
-                latencyMode = uiState.latencyMode,
-                scaleMode = uiState.videoScaleMode,
-                isHudVisible = uiState.isHudVisible &&
-                    !uiState.isChannelDrawerOpen &&
-                    !uiState.isSettingsSheetOpen &&
-                    uiState.voiceSearchState is VoiceSearchState.Idle,
-                isRoundViewport = isRoundViewport,
-                viewportSize = viewportSize,
-                batteryPercent = uiState.batteryPercent,
-                isLowPowerActive = uiState.isLowPowerActive,
-                gestureFeedback = uiState.gestureFeedback,
-                swipePreviewChannel = uiState.swipePreviewChannel,
-                swipePreviewDirection = uiState.swipePreviewDirection,
-                onTogglePlayPause = viewModel::togglePlayPause,
-                onPrevChannel = viewModel::zapPreviousChannel,
-                onNextChannel = viewModel::zapNextChannel,
-                onJumpToLive = viewModel::jumpToLiveEdge,
-                onToggleMute = viewModel::toggleMute,
-                onToggleScale = viewModel::toggleVideoScaleMode,
-                onOpenChannels = viewModel::openChannelDrawer,
-                onOpenSettings = viewModel::openSettingsSheet,
-                onVoiceSearch = requestVoiceSearch
-            )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(OledBlack)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        val isRoundViewport = configuration.isScreenRound
+        val viewportSize = minOf(maxWidth, maxHeight)
 
-            AnimatedVisibility(
-                visible = uiState.isChannelDrawerOpen,
-                enter = slideInVertically { it / 2 } + fadeIn(),
-                exit = slideOutVertically { it / 2 } + fadeOut()
-            ) {
-                WatchChannelDrawer(
-                    channels = uiState.channels,
-                    activeChannelId = uiState.activeChannel.id,
-                    favoriteChannelIds = uiState.favoriteChannelIds,
-                    selectedCategory = uiState.selectedCategory,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .wearRotaryAction(
+                    active = isMainPlayerRotaryActive,
+                    onStep = viewModel::onCrownStep
+                )
+        ) {
+            if (WearAmbientPolicy.shouldShowAmbientOverlay(uiState.ambientState.isAmbient)) {
+                WatchAmbientOverlay(
+                    activeChannel = uiState.activeChannel,
+                    phase = uiState.telemetry.phase,
+                    ambientState = uiState.ambientState,
                     isRoundViewport = isRoundViewport,
                     viewportSize = viewportSize,
-                    onSelectCategory = viewModel::selectCategory,
-                    onSelectChannel = viewModel::selectChannel,
-                    onToggleFavorite = viewModel::toggleFavorite,
-                    onRemoveCustomChannel = viewModel::removeCustomChannel,
-                    onOpenAddChannel = viewModel::openAddChannelDialog,
-                    onVoiceSearch = requestVoiceSearch,
-                    onClose = viewModel::closeChannelDrawer
+                    onTapWake = { viewModel.onAmbientChanged(isAmbient = false) }
                 )
-            }
+            } else {
+                WatchPlayerSurface(
+                    player = player,
+                    activeChannel = uiState.activeChannel,
+                    telemetry = uiState.telemetry,
+                    scaleMode = uiState.videoScaleMode,
+                    brightnessFraction = uiState.effectiveBrightnessFraction,
+                    isLowPowerActive = uiState.isLowPowerActive,
+                    isActualWatchScreen = true,
+                    isRoundViewport = isRoundViewport,
+                    viewportSize = viewportSize,
+                    onSingleTap = viewModel::toggleHudVisibility,
+                    onDoubleTapCenter = viewModel::togglePlayPause,
+                    onDoubleTapLeft = { viewModel.seekRelative(-10) },
+                    onDoubleTapRight = { viewModel.seekRelative(10) },
+                    onSwipeNextChannel = viewModel::zapNextChannel,
+                    onSwipePrevChannel = viewModel::zapPreviousChannel,
+                    onHorizontalSwipePreview = viewModel::updateHorizontalSwipePreview,
+                    onSwipeUpFromBottom = viewModel::openChannelDrawer,
+                    onSwipeDownFromTop = viewModel::openSettingsSheet,
+                    onVerticalVolumeDrag = viewModel::adjustVolumeByDelta,
+                    onVerticalBrightnessDrag = viewModel::adjustBrightnessByDelta,
+                    onPinchScaleChange = viewModel::setVideoScaleMode,
+                    onRetry = viewModel::retryStream,
+                    onNextChannel = viewModel::zapNextChannel
+                )
 
-            AnimatedVisibility(
-                visible = uiState.isSettingsSheetOpen,
-                enter = slideInVertically { -it / 2 } + fadeIn(),
-                exit = slideOutVertically { -it / 2 } + fadeOut()
-            ) {
-                WatchQuickSettingsSheet(
+                RadialHudOverlay(
+                    activeChannel = uiState.activeChannel,
+                    telemetry = uiState.telemetry,
                     latencyMode = uiState.latencyMode,
                     scaleMode = uiState.videoScaleMode,
-                    telemetry = uiState.telemetry,
+                    isHudVisible = uiState.isHudVisible &&
+                        !uiState.isChannelDrawerOpen &&
+                        !uiState.isSettingsSheetOpen &&
+                        uiState.voiceSearchState is VoiceSearchState.Idle,
+                    isRoundViewport = isRoundViewport,
+                    viewportSize = viewportSize,
                     batteryPercent = uiState.batteryPercent,
-                    isCharging = uiState.isCharging,
-                    lowPowerPreference = uiState.lowPowerPreference,
                     isLowPowerActive = uiState.isLowPowerActive,
-                    isRoundViewport = isRoundViewport,
-                    viewportSize = viewportSize,
-                    onSelectLatencyMode = viewModel::setLatencyMode,
-                    onSelectScaleMode = viewModel::setVideoScaleMode,
-                    onSelectLowPowerPreference = viewModel::setLowPowerPreference,
-                    onJumpToLiveEdge = viewModel::jumpToLiveEdge,
-                    onClose = viewModel::closeSettingsSheet
+                    burnInProtectionRequired = uiState.ambientState.burnInProtectionRequired,
+                    isActiveFavorite = uiState.activeChannel.id in uiState.favoriteChannelIds,
+                    gestureFeedback = uiState.gestureFeedback,
+                    swipePreviewChannel = uiState.swipePreviewChannel,
+                    swipePreviewDirection = uiState.swipePreviewDirection,
+                    onTogglePlayPause = viewModel::togglePlayPause,
+                    onPrevChannel = viewModel::zapPreviousChannel,
+                    onNextChannel = viewModel::zapNextChannel,
+                    onJumpToLive = viewModel::jumpToLiveEdge,
+                    onToggleMute = viewModel::toggleMute,
+                    onToggleScale = viewModel::toggleVideoScaleMode,
+                    onToggleActiveFavorite = viewModel::toggleActiveChannelFavorite,
+                    onOpenChannels = viewModel::openChannelDrawer,
+                    onOpenSettings = viewModel::openSettingsSheet,
+                    onVoiceSearch = requestVoiceSearch
                 )
-            }
 
-            AnimatedVisibility(
-                visible = uiState.voiceSearchState !is VoiceSearchState.Idle,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                WatchVoiceOverlay(
-                    voiceState = uiState.voiceSearchState,
-                    isRoundViewport = isRoundViewport,
-                    viewportSize = viewportSize,
-                    onRetryVoice = requestVoiceSearch,
-                    onClose = viewModel::cancelVoiceSearch
-                )
+                AnimatedVisibility(
+                    visible = uiState.isChannelDrawerOpen,
+                    enter = slideInVertically { it / 2 } + fadeIn(),
+                    exit = slideOutVertically { it / 2 } + fadeOut()
+                ) {
+                    WatchChannelDrawer(
+                        channels = uiState.channels,
+                        activeChannelId = uiState.activeChannel.id,
+                        favoriteChannelIds = uiState.favoriteChannelIds,
+                        selectedCategory = uiState.selectedCategory,
+                        isRoundViewport = isRoundViewport,
+                        viewportSize = viewportSize,
+                        onSelectCategory = viewModel::selectCategory,
+                        onSelectChannel = viewModel::selectChannel,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onRemoveCustomChannel = viewModel::removeCustomChannel,
+                        onOpenAddChannel = viewModel::openAddChannelDialog,
+                        onVoiceSearch = requestVoiceSearch,
+                        onClose = viewModel::closeChannelDrawer
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = uiState.isSettingsSheetOpen,
+                    enter = slideInVertically { -it / 2 } + fadeIn(),
+                    exit = slideOutVertically { -it / 2 } + fadeOut()
+                ) {
+                    WatchQuickSettingsSheet(
+                        latencyMode = uiState.latencyMode,
+                        scaleMode = uiState.videoScaleMode,
+                        telemetry = uiState.telemetry,
+                        batteryPercent = uiState.batteryPercent,
+                        isCharging = uiState.isCharging,
+                        lowPowerPreference = uiState.lowPowerPreference,
+                        isLowPowerActive = uiState.isLowPowerActive,
+                        keepScreenOnWhilePlaying = uiState.keepScreenOnWhilePlaying,
+                        crownMode = uiState.crownMode,
+                        isRoundViewport = isRoundViewport,
+                        viewportSize = viewportSize,
+                        onSelectLatencyMode = viewModel::setLatencyMode,
+                        onSelectScaleMode = viewModel::setVideoScaleMode,
+                        onSelectLowPowerPreference = viewModel::setLowPowerPreference,
+                        onToggleKeepScreenOn = viewModel::setKeepScreenOnWhilePlaying,
+                        onToggleCrownMode = viewModel::toggleCrownMode,
+                        onOpenAddChannel = viewModel::openAddChannelDialog,
+                        onJumpToLiveEdge = viewModel::jumpToLiveEdge,
+                        onClose = viewModel::closeSettingsSheet
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = uiState.voiceSearchState !is VoiceSearchState.Idle,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    WatchVoiceOverlay(
+                        voiceState = uiState.voiceSearchState,
+                        isRoundViewport = isRoundViewport,
+                        viewportSize = viewportSize,
+                        onRetryVoice = requestVoiceSearch,
+                        onClose = viewModel::cancelVoiceSearch
+                    )
+                }
+
+                if (uiState.isAddChannelDialogOpen) {
+                    AddCustomChannelDialog(
+                        isWatchScreen = true,
+                        isRoundViewport = isRoundViewport,
+                        viewportSize = viewportSize,
+                        onDismiss = viewModel::closeAddChannelDialog,
+                        onAddChannel = viewModel::addCustomChannel
+                    )
+                }
             }
         }
-    }
-
-    if (uiState.isAddChannelDialogOpen) {
-        AddCustomChannelDialog(
-            onDismiss = viewModel::closeAddChannelDialog,
-            onAddChannel = viewModel::addCustomChannel
-        )
     }
 }

@@ -18,7 +18,6 @@ import com.example.model.PlaybackPhase
 import com.example.model.PlayerTelemetry
 import com.example.model.VideoScaleMode
 import com.example.model.VoiceSearchState
-import com.example.model.WatchShape
 import com.example.player.AndroidBatteryMonitor
 import com.example.player.LowLatencyPlayerManager
 import com.example.player.LowPowerPolicy
@@ -26,6 +25,7 @@ import com.example.player.VoiceAction
 import com.example.player.VoiceChannelMatcher
 import com.example.player.VoiceMatchResult
 import com.example.player.VoiceSearchController
+import com.example.wear.WearAmbientState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -52,8 +52,6 @@ data class WatchUiState(
     val selectedCategory: ChannelCategory = ChannelCategory.ALL,
     val latencyMode: LatencyMode = LatencyMode.ULTRA_LOW,
     val videoScaleMode: VideoScaleMode = VideoScaleMode.FILL,
-    val watchShape: WatchShape = WatchShape.ROUND,
-    val isFullScreenHandheld: Boolean = false,
     val crownMode: CrownControlMode = CrownControlMode.CHANNEL,
     val telemetry: PlayerTelemetry = PlayerTelemetry(),
     val volumeFraction: Float = 0.7f,
@@ -63,6 +61,7 @@ data class WatchUiState(
     val isCharging: Boolean = false,
     val lowPowerPreference: LowPowerPreference = LowPowerPreference.AUTO,
     val isLowPowerActive: Boolean = false,
+    val keepScreenOnWhilePlaying: Boolean = true,
     val isHudVisible: Boolean = true,
     val isChannelDrawerOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
@@ -70,7 +69,8 @@ data class WatchUiState(
     val voiceSearchState: VoiceSearchState = VoiceSearchState.Idle,
     val gestureFeedback: GestureFeedback? = null,
     val swipePreviewChannel: LiveChannel? = null,
-    val swipePreviewDirection: Int = 0
+    val swipePreviewDirection: Int = 0,
+    val ambientState: WearAmbientState = WearAmbientState()
 )
 
 class WatchViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,7 +79,12 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         application.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val preferencesRepository = WatchPreferencesRepository(application)
     private val batteryMonitor = AndroidBatteryMonitor(application)
-    private val playerManager = LowLatencyPlayerManager(application, viewModelScope)
+    private val playerManager = LowLatencyPlayerManager(
+        context = application,
+        scope = viewModelScope,
+        onSkipToNextChannel = ::zapNextChannel,
+        onSkipToPreviousChannel = ::zapPreviousChannel
+    )
     private val voiceController = VoiceSearchController(
         context = application,
         onTranscriptCandidates = ::handleVoiceCandidates,
@@ -103,7 +108,8 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         val isAddChannelDialogOpen: Boolean = false,
         val gestureFeedback: GestureFeedback? = null,
         val swipePreviewChannel: LiveChannel? = null,
-        val swipePreviewDirection: Int = 0
+        val swipePreviewDirection: Int = 0,
+        val ambientState: WearAmbientState = WearAmbientState()
     )
 
     private fun readCurrentVolumeFraction(): Float {
@@ -117,6 +123,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     private var hudHideJob: Job? = null
     private var feedbackClearJob: Job? = null
     private var initialized = false
+    private var wasPlayingBeforeAmbient = false
 
     val uiState: StateFlow<WatchUiState> = combine(
         preferencesRepository.preferencesFlow,
@@ -147,8 +154,6 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
             selectedCategory = ephemeral.selectedCategory,
             latencyMode = prefs.latencyMode,
             videoScaleMode = prefs.videoScaleMode,
-            watchShape = prefs.watchShape,
-            isFullScreenHandheld = prefs.isFullScreenHandheld,
             crownMode = ephemeral.crownMode,
             telemetry = telemetry,
             volumeFraction = ephemeral.volumeFraction,
@@ -158,6 +163,7 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
             isCharging = battery.isCharging,
             lowPowerPreference = prefs.lowPowerPreference,
             isLowPowerActive = lowPowerActive,
+            keepScreenOnWhilePlaying = prefs.keepScreenOnWhilePlaying,
             isHudVisible = ephemeral.isHudVisible,
             isChannelDrawerOpen = ephemeral.isChannelDrawerOpen,
             isSettingsSheetOpen = ephemeral.isSettingsSheetOpen,
@@ -165,7 +171,8 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
             voiceSearchState = voiceState,
             gestureFeedback = ephemeral.gestureFeedback,
             swipePreviewChannel = ephemeral.swipePreviewChannel,
-            swipePreviewDirection = ephemeral.swipePreviewDirection
+            swipePreviewDirection = ephemeral.swipePreviewDirection,
+            ambientState = ephemeral.ambientState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -219,7 +226,12 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     fun onForeground() {
         if (!initialized) return
         val currentVol = readCurrentVolumeFraction()
-        ephemeralState.update { it.copy(volumeFraction = currentVol) }
+        ephemeralState.update {
+            it.copy(
+                volumeFraction = currentVol,
+                ambientState = it.ambientState.copy(isAmbient = false)
+            )
+        }
         val phase = uiState.value.telemetry.phase
         if (phase == PlaybackPhase.PAUSED) {
             playerManager.resume()
@@ -231,6 +243,56 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     fun onBackground() {
         if (!initialized) return
         playerManager.pause()
+    }
+
+    fun onAmbientChanged(
+        isAmbient: Boolean,
+        isLowBitAmbient: Boolean = false,
+        burnInProtectionRequired: Boolean = false
+    ) {
+        if (isAmbient) {
+            val phase = uiState.value.telemetry.phase
+            wasPlayingBeforeAmbient = uiState.value.telemetry.isPlaying ||
+                phase == PlaybackPhase.LIVE ||
+                phase == PlaybackPhase.BUFFERING ||
+                phase == PlaybackPhase.CONNECTING
+            if (wasPlayingBeforeAmbient) {
+                playerManager.pause()
+            }
+            hudHideJob?.cancel()
+            ephemeralState.update {
+                it.copy(
+                    isSettingsSheetOpen = false,
+                    isChannelDrawerOpen = false,
+                    ambientState = it.ambientState.copy(
+                        isAmbient = true,
+                        isLowBitAmbient = isLowBitAmbient,
+                        burnInProtectionRequired = burnInProtectionRequired
+                    )
+                )
+            }
+        } else {
+            ephemeralState.update {
+                it.copy(
+                    ambientState = it.ambientState.copy(isAmbient = false)
+                )
+            }
+            if (initialized && wasPlayingBeforeAmbient) {
+                wasPlayingBeforeAmbient = false
+                playerManager.resume()
+            }
+            scheduleHudAutoHide()
+        }
+    }
+
+    fun onAmbientTick() {
+        ephemeralState.update {
+            it.copy(
+                ambientState = it.ambientState.copy(
+                    ambientTickCount = it.ambientState.ambientTickCount + 1
+                )
+            )
+        }
     }
 
     fun selectChannel(channelId: String) {
@@ -314,14 +376,15 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleCrownMode() {
+        val next = if (ephemeralState.value.crownMode == CrownControlMode.CHANNEL) {
+            CrownControlMode.VOLUME
+        } else {
+            CrownControlMode.CHANNEL
+        }
         ephemeralState.update {
-            val next = if (it.crownMode == CrownControlMode.CHANNEL) {
-                CrownControlMode.VOLUME
-            } else {
-                CrownControlMode.CHANNEL
-            }
             it.copy(crownMode = next, isHudVisible = true)
         }
+        showGestureFeedback(GestureFeedback.CrownModeChanged(next.label))
         scheduleHudAutoHide()
     }
 
@@ -406,6 +469,14 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         scheduleHudAutoHide()
     }
 
+    fun setKeepScreenOnWhilePlaying(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setKeepScreenOnWhilePlaying(enabled)
+        }
+        showGestureFeedback(GestureFeedback.KeepScreenOnChanged(enabled))
+        scheduleHudAutoHide()
+    }
+
     fun toggleVideoScaleMode() {
         val next = if (uiState.value.videoScaleMode == VideoScaleMode.FILL) {
             VideoScaleMode.FIT
@@ -423,24 +494,6 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
         scheduleHudAutoHide()
     }
 
-    fun toggleWatchShape() {
-        val next = if (uiState.value.watchShape == WatchShape.ROUND) {
-            WatchShape.SQUIRCLE
-        } else {
-            WatchShape.ROUND
-        }
-        viewModelScope.launch {
-            preferencesRepository.setWatchShape(next)
-        }
-    }
-
-    fun toggleHandheldFullScreen() {
-        val next = !uiState.value.isFullScreenHandheld
-        viewModelScope.launch {
-            preferencesRepository.setFullScreenHandheld(next)
-        }
-    }
-
     fun selectCategory(category: ChannelCategory) {
         ephemeralState.update { it.copy(selectedCategory = category) }
     }
@@ -448,6 +501,35 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavorite(channelId: String) {
         viewModelScope.launch {
             preferencesRepository.toggleFavorite(channelId)
+        }
+    }
+
+    fun toggleActiveChannelFavorite() {
+        val state = uiState.value
+        val active = state.activeChannel
+        val willBeFavorite = active.id !in state.favoriteChannelIds
+        viewModelScope.launch {
+            preferencesRepository.toggleFavorite(active.id)
+        }
+        showGestureFeedback(
+            GestureFeedback.FavoriteChanged(
+                callSign = active.callSign,
+                isFavorite = willBeFavorite,
+                accentHex = active.accentHex
+            )
+        )
+        scheduleHudAutoHide()
+    }
+
+    fun openFavoriteChannels() {
+        hudHideJob?.cancel()
+        ephemeralState.update {
+            it.copy(
+                selectedCategory = ChannelCategory.FAVORITES,
+                isChannelDrawerOpen = true,
+                isSettingsSheetOpen = false,
+                isHudVisible = true
+            )
         }
     }
 
@@ -484,28 +566,49 @@ class WatchViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAddChannelDialog() {
-        ephemeralState.update { it.copy(isAddChannelDialogOpen = true) }
+        ephemeralState.update {
+            it.copy(
+                isAddChannelDialogOpen = true,
+                isSettingsSheetOpen = false
+            )
+        }
     }
 
     fun closeAddChannelDialog() {
         ephemeralState.update { it.copy(isAddChannelDialogOpen = false) }
     }
 
-    fun addCustomChannel(name: String, callSign: String, url: String) {
+    fun addCustomChannel(
+        name: String,
+        callSign: String,
+        url: String,
+        playImmediately: Boolean = true
+    ) {
         viewModelScope.launch {
-            preferencesRepository.addCustomChannel(name, callSign, url)
-            val updated = preferencesRepository.preferencesFlow.first()
-            val added = updated.customChannels.lastOrNull()
-            ephemeralState.update {
-                it.copy(
-                    isAddChannelDialogOpen = false,
-                    isChannelDrawerOpen = false,
-                    activeChannelId = added?.id ?: it.activeChannelId
-                )
+            val saved = preferencesRepository.addCustomChannel(
+                name = name,
+                callSign = callSign,
+                streamUrl = url,
+                selectAsCurrent = playImmediately
+            )
+            if (playImmediately) {
+                ephemeralState.update {
+                    it.copy(
+                        isAddChannelDialogOpen = false,
+                        isChannelDrawerOpen = false,
+                        activeChannelId = saved.id
+                    )
+                }
+                playerManager.tuneChannel(saved)
+            } else {
+                ephemeralState.update {
+                    it.copy(
+                        isAddChannelDialogOpen = false,
+                        selectedCategory = ChannelCategory.CUSTOM
+                    )
+                }
             }
-            if (added != null) {
-                playerManager.tuneChannel(added)
-            }
+            showGestureFeedback(GestureFeedback.StreamSaved(saved.callSign, saved.accentHex))
             scheduleHudAutoHide()
         }
     }

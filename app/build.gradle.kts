@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.wristtv.fyncjd"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 3
+    versionName = "3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -131,6 +131,8 @@ dependencies {
   implementation(libs.androidx.media3.ui.compose)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.datasource.okhttp)
+  // implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.wear)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -55,6 +55,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -73,6 +74,7 @@ import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.OledBlack
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.wear.WearLayoutPolicy
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
@@ -84,6 +86,9 @@ fun WatchPlayerSurface(
     scaleMode: VideoScaleMode,
     brightnessFraction: Float,
     isLowPowerActive: Boolean = false,
+    isActualWatchScreen: Boolean = false,
+    isRoundViewport: Boolean = true,
+    viewportSize: Dp = 227.dp,
     onSingleTap: () -> Unit,
     onDoubleTapCenter: () -> Unit,
     onDoubleTapLeft: () -> Unit,
@@ -125,10 +130,11 @@ fun WatchPlayerSurface(
                     }
                 )
             }
-            .pointerInput(scaleMode) {
+            .pointerInput(scaleMode, isActualWatchScreen) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val startPos = down.position
+                    val isWearSystemBackEdge = isActualWatchScreen && startPos.x < 18.dp.toPx()
                     var totalDx = 0f
                     var totalDy = 0f
                     var gestureAxis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
@@ -141,7 +147,7 @@ fun WatchPlayerSurface(
                         val event = awaitPointerEvent()
                         val pressedPointers = event.changes.count { it.pressed }
                         if (pressedPointers == 0) {
-                            if (gestureAxis == 1) {
+                            if (gestureAxis == 1 && !isWearSystemBackEdge) {
                                 val zapThreshold = size.width * 0.22f
                                 if (totalDx <= -zapThreshold) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -187,6 +193,9 @@ fun WatchPlayerSurface(
                         }
 
                         if (gestureAxis == 1) {
+                            if (isWearSystemBackEdge) {
+                                continue
+                            }
                             change.consume()
                             val previewDir = when {
                                 totalDx <= -size.width * 0.14f -> -1
@@ -237,6 +246,8 @@ fun WatchPlayerSurface(
                     },
                     errorMessage = null,
                     isLowPowerActive = isLowPowerActive,
+                    isRoundViewport = isRoundViewport,
+                    viewportSize = viewportSize,
                     onRetry = onRetry,
                     onNextChannel = onNextChannel
                 )
@@ -254,6 +265,8 @@ fun WatchPlayerSurface(
                 phase = telemetry.phase,
                 errorMessage = telemetry.errorMessage,
                 isLowPowerActive = isLowPowerActive,
+                isRoundViewport = isRoundViewport,
+                viewportSize = viewportSize,
                 onRetry = onRetry,
                 onNextChannel = onNextChannel,
                 translucentForBuffering = telemetry.phase == PlaybackPhase.BUFFERING
@@ -278,10 +291,16 @@ private fun BroadcastStandbyShutter(
     phase: PlaybackPhase,
     errorMessage: String?,
     isLowPowerActive: Boolean,
+    isRoundViewport: Boolean,
+    viewportSize: Dp,
     onRetry: () -> Unit,
     onNextChannel: () -> Unit,
     translucentForBuffering: Boolean = false
 ) {
+    val metrics = WearLayoutPolicy.computeMetrics(
+        viewportMinDp = viewportSize.value,
+        isRoundViewport = isRoundViewport
+    )
     val infiniteTransition = rememberInfiniteTransition(label = "signal_sweep")
     val sweepAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -331,12 +350,12 @@ private fun BroadcastStandbyShutter(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier
-                        .padding(horizontal = 24.dp)
+                        .padding(horizontal = metrics.safeHorizontalPadDp.dp)
                         .testTag("offline_standby_overlay")
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(62.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWatch) 52.dp else 62.dp)
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             drawCircle(
@@ -355,10 +374,10 @@ private fun BroadcastStandbyShutter(
                             imageVector = Icons.Rounded.SignalWifiOff,
                             contentDescription = null,
                             tint = AmberSignal,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(if (metrics.isCompactWatch) 20.dp else 24.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = stringResource(R.string.label_waiting_network),
                         style = MaterialTheme.typography.labelSmall,
@@ -382,14 +401,14 @@ private fun BroadcastStandbyShutter(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = metrics.safeHorizontalPadDp.dp)
                         .testTag("error_recovery_overlay")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SignalWifiOff,
                         contentDescription = null,
                         tint = BroadcastCrimson,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWatch) 22.dp else 28.dp)
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -405,15 +424,21 @@ private fun BroadcastStandbyShutter(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (metrics.isCompactWatch) 6.dp else 8.dp,
+                            Alignment.CenterHorizontally
+                        ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
                             onClick = onRetry,
                             shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = if (metrics.isCompactWatch) 10.dp else 12.dp,
+                                vertical = 6.dp
+                            ),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ElectricCyan,
                                 contentColor = OledBlack
@@ -425,20 +450,24 @@ private fun BroadcastStandbyShutter(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = stringResource(R.string.cd_retry),
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Retry",
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
                         OutlinedButton(
                             onClick = onNextChannel,
                             shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = if (metrics.isCompactWatch) 10.dp else 12.dp,
+                                vertical = 6.dp
+                            ),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = CharcoalElevated,
                                 contentColor = TextPrimary
@@ -451,13 +480,14 @@ private fun BroadcastStandbyShutter(
                             Text(
                                 text = stringResource(R.string.label_next_short),
                                 style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
-                            Spacer(modifier = Modifier.width(3.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
                                 contentDescription = stringResource(R.string.cd_error_next_channel),
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
